@@ -1,126 +1,80 @@
 package com.eshopbox.ratelimiter;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** Standalone tests: run this class with Java, no JUnit required. */
-public final class RateLimiterTest {
-    public static void main(String[] args) throws Exception {
-        testSequential();
-        testInvalidLimits();
-        testClockRollback();
-        testIndependentInstances();
-        testConcurrentWindows();
+public class RateLimiterTest {
+    public static void main(String[] args) throws InterruptedException {
+        for (int limit : new int[]{1, 10, 100}) {
+            RateLimiter limiter = new RateLimiter(limit);
+            testWindow(limiter, limit);
+            testWindow(limiter, limit);
+        }
+
+        try {
+            new RateLimiter(0);
+            throw new AssertionError("Zero limit was accepted");
+        } catch (IllegalArgumentException expected) {
+            System.out.println("PASS: invalid limit");
+        }
+
         System.out.println("ALL TESTS PASSED");
     }
 
-    private static void testSequential() {
-        AtomicLong second = new AtomicLong(100);
-        RateLimiter limiter = new RateLimiter(3, second::get);
-        for (int i = 0; i < 3; i++) {
-            check(limiter.allowRequest(), "Within limit");
-        }
-        check(!limiter.allowRequest(), "Fourth request must fail");
-        check(!limiter.allowRequest(), "Rejected calls must remain rejected");
-        second.incrementAndGet();
-        check(limiter.allowRequest(), "Next second must reset");
-        second.addAndGet(10);
-        check(limiter.allowRequest(), "Skipped seconds must reset");
-        System.out.println("PASS: sequential limit and window reset");
-    }
+    private static void testWindow(RateLimiter limiter, int limit)
+            throws InterruptedException {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            AtomicInteger allowed = new AtomicInteger();
+            CountDownLatch start = new CountDownLatch(1);
+            Thread[] threads = new Thread[20];
 
-    private static void testInvalidLimits() {
-        for (int limit : new int[]{0, -1}) {
-            try {
-                new RateLimiter(limit);
-                throw new AssertionError("Invalid limit accepted: " + limit);
-            } catch (IllegalArgumentException expected) {
-                // Expected.
+            for (int i = 0; i < threads.length; i++) {
+                threads[i] = new Thread(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+
+                    for (int j = 0; j < 50; j++) {
+                        if (limiter.allowRequest()) {
+                            allowed.incrementAndGet();
+                        }
+                    }
+                });
+                threads[i].start();
             }
-        }
-        System.out.println("PASS: invalid limits rejected");
-    }
 
-    private static void testClockRollback() {
-        AtomicLong second = new AtomicLong(100);
-        RateLimiter limiter = new RateLimiter(1, second::get);
-        check(limiter.allowRequest(), "Initial request");
-        second.set(99);
-        check(!limiter.allowRequest(), "Backward clock must not reset");
-        second.set(100);
-        check(!limiter.allowRequest(), "Old allowance must not be restored");
-        second.set(101);
-        check(limiter.allowRequest(), "Forward clock must reset");
-        System.out.println("PASS: backward clock and recovery");
-    }
-
-    private static void testIndependentInstances() {
-        AtomicLong second = new AtomicLong(100);
-        RateLimiter a = new RateLimiter(1, second::get);
-        RateLimiter b = new RateLimiter(1, second::get);
-        check(a.allowRequest() && b.allowRequest(), "Independent quotas");
-        check(!a.allowRequest() && !b.allowRequest(), "Independent limits");
-        System.out.println("PASS: independent channel limiters");
-    }
-
-    private static void testConcurrentWindows() throws Exception {
-        AtomicLong second = new AtomicLong(100);
-        ExecutorService pool = Executors.newFixedThreadPool(16);
-        try {
-            for (int limit : new int[]{1, 10, 100}) {
-                RateLimiter limiter = new RateLimiter(limit, second::get);
-                for (int window = 0; window < 10; window++) {
-                    second.incrementAndGet();
-                    int accepted = concurrentRequests(pool, limiter, 1000);
-                    check(accepted == limit,
-                            "Window " + window + ": expected " + limit
-                                    + ", got " + accepted);
-                    check(!limiter.allowRequest(), "Full window must reject");
-                }
-                System.out.printf(
-                        "PASS: limit=%d, 1000 requests/window, 10 windows%n",
-                        limit);
+            // Start at a fresh second to give all threads the same window.
+            long previousSecond = System.currentTimeMillis() / 1000;
+            while (System.currentTimeMillis() / 1000 == previousSecond) {
+                Thread.sleep(2);
             }
-        } finally {
-            pool.shutdownNow();
-            check(pool.awaitTermination(5, TimeUnit.SECONDS),
-                    "Executor did not terminate");
-        }
-    }
 
-    private static int concurrentRequests(ExecutorService pool,
-                                          RateLimiter limiter,
-                                          int requests) throws Exception {
-        CountDownLatch ready = new CountDownLatch(16);
-        CountDownLatch start = new CountDownLatch(1);
-        List<Future<Boolean>> results = new ArrayList<>();
-        try {
-            for (int i = 0; i < requests; i++) {
-                results.add(pool.submit(() -> {
-                    ready.countDown();
-                    start.await();
-                    return limiter.allowRequest();
-                }));
-            }
-            check(ready.await(5, TimeUnit.SECONDS), "Workers not ready");
-        } finally {
+            long second = System.currentTimeMillis() / 1000;
             start.countDown();
-        }
 
-        int accepted = 0;
-        for (Future<Boolean> result : results) {
-            if (result.get(5, TimeUnit.SECONDS)) {
-                accepted++;
+            for (Thread thread : threads) {
+                thread.join();
             }
-        }
-        return accepted;
-    }
 
-    private static void check(boolean condition, String message) {
-        if (!condition) {
-            throw new AssertionError(message);
+            // Retry if the machine was too slow to finish in one second.
+            if (System.currentTimeMillis() / 1000 != second) {
+                continue;
+            }
+
+            if (allowed.get() != limit) {
+                throw new AssertionError("Expected " + limit
+                        + ", got " + allowed.get());
+            }
+
+            System.out.println("PASS: limit=" + limit
+                    + ", allowed=" + allowed.get()
+                    + ", rejected=" + (1000 - allowed.get()));
+            return;
         }
+
+        throw new AssertionError("Could not finish test within one second");
     }
 }

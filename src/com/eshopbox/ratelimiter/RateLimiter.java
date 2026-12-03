@@ -1,47 +1,35 @@
 package com.eshopbox.ratelimiter;
 
-import java.time.Instant;
-import java.util.Objects;
-import java.util.function.LongSupplier;
-
-/** A shared, thread-safe fixed-window rate limiter. */
-public final class RateLimiter {
+public class RateLimiter {
     private final int limit;
-    private final LongSupplier currentSecond;
-    private long windowSecond = Long.MIN_VALUE;
-    private int accepted;
+    private long lastSecond;
+    private int count;
 
     public RateLimiter(int limit) {
-        this(limit, () -> Instant.now().getEpochSecond());
-    }
-
-    // Injectable clock makes tests deterministic.
-    RateLimiter(int limit, LongSupplier currentSecond) {
         if (limit <= 0) {
             throw new IllegalArgumentException("Limit must be positive");
         }
         this.limit = limit;
-        this.currentSecond = Objects.requireNonNull(currentSecond);
+        lastSecond = System.currentTimeMillis() / 1000;
     }
 
     public synchronized boolean allowRequest() {
-        long now = currentSecond.getAsLong();
+        long currentSecond = System.currentTimeMillis() / 1000;
 
-        // Reject if the wall clock moves backwards.
-        if (now < windowSecond) {
+        if (currentSecond < lastSecond) {
             return false;
         }
 
-        if (now > windowSecond) {
-            windowSecond = now;
-            accepted = 0;
+        if (currentSecond > lastSecond) {
+            lastSecond = currentSecond;
+            count = 0;
         }
 
-        if (accepted >= limit) {
+        if (count >= limit) {
             return false;
         }
 
-        accepted++;
+        count++;
         return true;
     }
 }
