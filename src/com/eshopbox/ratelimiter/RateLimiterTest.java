@@ -7,9 +7,8 @@ public class RateLimiterTest {
     public static void main(String[] args) throws InterruptedException {
         for (int limit : new int[]{1, 10, 100}) {
             RateLimiter limiter = new RateLimiter(limit);
-            for (int i = 0; i < 2; i++) {
-                testRequests(limiter, limit);
-            }
+            testRequests(limiter, limit);
+            testRequests(limiter, limit);
         }
         System.out.println("ALL TESTS PASSED");
     }
