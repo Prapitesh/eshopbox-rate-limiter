@@ -15,20 +15,16 @@ public class RateLimiter {
 
     public synchronized boolean allowRequest() {
         long currentSecond = System.currentTimeMillis() / 1000;
-
         if (currentSecond < lastSecond) {
             return false;
         }
-
         if (currentSecond > lastSecond) {
             lastSecond = currentSecond;
             count = 0;
         }
-
         if (count >= limit) {
             return false;
         }
-
         count++;
         return true;
     }
