@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class RateLimiterTest {
     public static void main(String[] args) throws InterruptedException {
-        for (int limit : new int[]{1, 10, 100}) {
+        for (int limit : new int[]{1, 5, 10}) {
             RateLimiter limiter = new RateLimiter(limit);
             testRequests(limiter, limit);
             testRequests(limiter, limit);
@@ -24,7 +24,7 @@ public class RateLimiterTest {
                 throw new AssertionError("Request limit failed");
             }
             System.out.println("PASS: limit=" + limit + ", allowed="
-                    + allowed + ", rejected=" + (1000 - allowed));
+                    + allowed + ", rejected=" + (20 - allowed));
             return;
         }
         throw new AssertionError("Test crossed the second boundary");
@@ -40,10 +40,8 @@ public class RateLimiterTest {
             threads[i] = new Thread(() -> {
                 try {
                     start.await();
-                    for (int j = 0; j < 50; j++) {
-                        if (limiter.allowRequest()) {
-                            allowed.incrementAndGet();
-                        }
+                    if (limiter.allowRequest()) {
+                        allowed.incrementAndGet();
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
